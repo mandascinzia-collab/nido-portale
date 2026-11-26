@@ -58,7 +58,7 @@ const kid = (nome, cognome, nascita = "2024-03-10") => ({ nome, cognome, nascita
 // ---------- superuser: crea la Segreteria e attiva la posta finta ----------
 const su = await api("POST", "/api/collections/_superusers/auth-with-password", { identity: "admin@test.it", password: "Passw0rd-test-123" });
 assert.equal(su.s, 200); const SU = su.j.token;
-let r = await api("POST", "/api/collections/users/records", { email: "segreteria@test.it", password: PASS, passwordConfirm: PASS, nome: "Seg", cognome: "Reteria", staff: true, stato: "approvato" }, SU);
+let r = await api("POST", "/api/collections/users/records", { email: "segreteria@test.it", password: PASS, passwordConfirm: PASS, nome: "Seg", cognome: "Reteria", ruolo: "segreteria", stato: "approvato" }, SU);
 assert.equal(r.s, 200, JSON.stringify(r.j));
 r = await api("PATCH", "/api/settings", { smtp: { enabled: true, host: "127.0.0.1", port: 2525, tls: false, username: "", password: "" }, meta: { senderAddress: "noreply@test.it", senderName: "Spazio gioco 0/6" } }, SU);
 assert.equal(r.s, 200, JSON.stringify(r.j));
@@ -268,6 +268,73 @@ console.log("Orario diverso per una giornata");
   r = await api("POST", "/api/nido/staff/giornata", { data: "2026-11-18", chiusa: false, posti: 15, nota: "", inizio: "09:00", fine: "11:00" }, T.c); assert.ok(r.s === 401 || r.s === 403); ok("le famiglie non possono cambiare l'orario");
   r = await api("POST", "/api/nido/staff/giornata", { data: "2026-11-18", chiusa: false, posti: 15, nota: "", inizio: "16:30", fine: "18:30" }, STAFF); assert.equal(r.s, 200); assert.equal(r.j.orarioModificato, false);
   g18 = await cal(); assert.equal(g18.inizio, "16:30"); assert.equal(g18.orarioModificato, false); assert.equal(g18.eliminabile, true); ok("orario di solito ripristinato");
+}
+
+console.log("Stesso bambino/a in due account (genitori separati)");
+{
+  const mk = async (email, nome, kidNome, kidCognome) => {
+    const x = await registra(email, nome, "Rossi", [kid(kidNome, kidCognome, "2023-02-10")]); assert.equal(x.s, 200, JSON.stringify(x.j));
+    return x;
+  };
+  await mk("mamma@test.it", "Mamma", "Gemma", "Rossi"); await mk("papa@test.it", "Papà", "gemma", "ROSSI ");
+  const el = (await api("GET", "/api/nido/staff/famiglie", null, STAFF)).j.famiglie;
+  const fm = el.find((x) => x.email === "mamma@test.it"), fp = el.find((x) => x.email === "papa@test.it");
+  assert.equal(fm.doppioni.length, 1); assert.match(fm.doppioni[0].altra, /Papà/); assert.equal(fp.doppioni.length, 1);
+  assert.equal(el.find((x) => x.email === "a@test.it").doppioni.length, 0); ok("la Segreteria vede il possibile doppione (anche con maiuscole/spazi diversi)");
+  for (const f of [fm, fp]) { r = await api("POST", "/api/nido/staff/famiglia", { id: f.id, stato: "approvato" }, STAFF); assert.equal(r.s, 200); }
+  const TM = await login("mamma@test.it", PASS), TP = await login("papa@test.it", PASS);
+  const idM = (await api("GET", "/api/nido/me", null, TM)).j.figli[0].id, idP = (await api("GET", "/api/nido/me", null, TP)).j.figli[0].id;
+  r = await prenota(TM, [{ data: "2026-12-09", figli: [idM] }]); assert.equal(esito(r, "2026-12-09", idM).esito, "prenotata");
+  r = await prenota(TP, [{ data: "2026-12-09", figli: [idP] }]); assert.equal(esito(r, "2026-12-09", idP).esito, "altro"); ok("l'altro genitore non può prenotare la stessa giornata");
+  const calP = (await api("GET", "/api/nido/calendario", null, TP)).j;
+  assert.equal(calP.giorni.find((x) => x.data === "2026-12-09").figli[0].altro, true); assert.ok(calP.impegni[idP].includes("2026-12-09")); ok("il calendario dell'altro genitore segna la giornata e conta nei limiti");
+  // limiti sommati: 3 giornate nella settimana 7–12 dicembre in totale, la quarta (dall'altro account) è rifiutata
+  r = await prenota(TM, [{ data: "2026-12-10", figli: [idM] }, { data: "2026-12-11", figli: [idM] }]); assert.equal(esito(r, "2026-12-10", idM).esito, "prenotata"); assert.equal(esito(r, "2026-12-11", idM).esito, "prenotata");
+  r = await prenota(TP, [{ data: "2026-12-07", figli: [idP] }]); assert.equal(esito(r, "2026-12-07", idP).esito, "limite"); ok("i limiti (3 a settimana) valgono per il bambino/a, sommando i due account");
+}
+
+console.log("Ruolo educatrice, esportazione, storico");
+{
+  r = await api("POST", "/api/collections/users/records", { email: "edu@test.it", password: PASS, passwordConfirm: PASS, nome: "Edu", cognome: "Catrice", ruolo: "educatrice", stato: "approvato", telefono: "3330000000" }, SU); assert.equal(r.s, 200, JSON.stringify(r.j));
+  const EDU = await login("edu@test.it", PASS);
+  r = await api("GET", "/api/nido/me", null, EDU); assert.equal(r.j.utente.ruolo, "educatrice"); assert.equal(r.j.utente.staff, true);
+  r = await api("GET", "/api/nido/staff/riepilogo", null, EDU); assert.equal(r.s, 200);
+  r = await api("GET", "/api/nido/staff/famiglie", null, EDU); assert.equal(r.s, 200); assert.ok(r.j.famiglie.every((x) => x.telefono !== undefined));
+  r = await api("GET", "/api/nido/staff/giornata?data=2026-11-18", null, EDU); assert.equal(r.s, 200); ok("l'educatrice vede giornate, famiglie e telefoni");
+  const fam = (await api("GET", "/api/nido/staff/famiglie", null, STAFF)).j.famiglie;
+  const x = fam.find((f) => f.stato === "approvato");
+  const pren = (await api("GET", "/api/nido/staff/giornata?data=2026-11-19", null, EDU)).j.iscritti[0];
+  r = await api("POST", "/api/nido/staff/presenza", { id: pren.id, presenza: "presente" }, EDU); assert.equal(r.s, 200); ok("l'educatrice segna le presenze");
+  const stesso = await registra("daapprovare@test.it", "Da", "Approvare", [kid("Zeta", "Zeta")]); assert.equal(stesso.s, 200);
+  const nuova = (await api("GET", "/api/nido/staff/famiglie", null, EDU)).j.famiglie.find((f) => f.email === "daapprovare@test.it");
+  r = await api("POST", "/api/nido/staff/famiglia", { id: nuova.id, stato: "approvato" }, EDU); assert.equal(r.s, 200); ok("l'educatrice approva gli account");
+  for (const [m, p, b] of [["POST", "/api/nido/staff/giornata", { data: "2026-12-02", chiusa: true }], ["POST", "/api/nido/staff/chiusure", { da: "2027-02-01", a: "2027-02-02" }], ["POST", "/api/nido/staff/chiusure/riapri", { data: "2027-02-01" }], ["GET", "/api/nido/staff/chiusure"],
+    ["GET", "/api/nido/staff/impostazioni"], ["POST", "/api/nido/staff/impostazioni", {}], ["POST", "/api/nido/staff/aggiungi", { figlio: x.figli[0].id, data: "2026-12-03" }], ["POST", "/api/nido/staff/rimuovi", { id: pren.id }], ["POST", "/api/nido/staff/famiglia/elimina", { id: nuova.id }], ["GET", "/api/nido/staff/figli?q=ab"]]) {
+    r = await api(m, p, b, EDU); assert.equal(r.s, 403, m + " " + p + " " + r.s);
+  }
+  ok("l'educatrice NON può chiudere/modificare giornate, cambiare impostazioni, aggiungere/togliere prenotazioni, eliminare account");
+  r = await api("GET", "/api/nido/staff/riepilogo", null, T.c); assert.equal(r.s, 403);
+
+  // esportazione
+  const csvDi = async (qs, tok) => { const res = await fetch(PB + "/api/nido/staff/export" + qs, { headers: { Authorization: tok } }); const buf = Buffer.from(await res.arrayBuffer()); return { s: res.status, t: buf.toString("utf8"), bom: buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf }; };
+  let c = await csvDi("", STAFF); assert.equal(c.s, 200); assert.ok(c.bom); assert.ok(c.t.replace(/^\uFEFF/, "").startsWith('"data_giornata";'));
+  const righe = c.t.trim().split("\r\n"); assert.ok(righe.length > 10);
+  assert.ok(c.t.includes("Zeta")); assert.ok(c.t.includes("presente")); ok("CSV completo: prenotazioni, presenze e anche bambini/e senza prenotazioni");
+  c = await csvDi("?da=2026-11-19&a=2026-11-19", EDU); assert.equal(c.s, 200);
+  const r2 = c.t.trim().split("\r\n").slice(1); assert.ok(r2.length >= 1); assert.ok(r2.every((l) => l.startsWith('"2026-11-19"'))); assert.ok(!c.t.includes("Zeta")); ok("CSV con filtro dal–al (anche per l'educatrice)");
+  c = await csvDi("?da=2026-12-01&a=2026-11-01", STAFF); assert.equal(c.s, 400);
+  c = await csvDi("", T.c); assert.equal(c.s, 403); ok("CSV: date incoerenti rifiutate, famiglie escluse");
+
+  // calendario Segreteria indietro
+  r = await api("GET", "/api/nido/staff/riepilogo?da=2026-11-02", null, STAFF); assert.equal(r.s, 200); assert.equal(r.j.da, "2026-11-02");
+  assert.equal(r.j.giorni[0].data, "2026-11-02"); assert.equal(r.j.giorni[0].fase, "passata"); assert.ok(r.j.giorni.some((g) => g.data === "2026-11-19" && g.occupati > 0)); ok("la Segreteria può tornare indietro nel calendario");
+  r = await api("GET", "/api/nido/staff/riepilogo?da=2027-03-01", null, STAFF); assert.equal(r.j.giorni[0].data, "2027-03-01"); ok("e andare avanti oltre i 30 giorni");
+
+  // storico genitori
+  r = await api("GET", "/api/nido/storico?mese=2026-11", null, T.c); assert.equal(r.s, 200); assert.ok(r.j.righe.every((x) => x.data < "2026-11-16")); 
+  const T1 = await login("a@test.it", PASS);
+  r = await api("GET", "/api/nido/storico?mese=2026-11", null, T1); assert.equal(r.s, 200);
+  r = await api("GET", "/api/nido/storico", null, STAFF); assert.equal(r.s, 200); assert.deepEqual(r.j.righe, []); ok("storico delle giornate passate per le famiglie (solo le proprie)");
 }
 
 console.log("Limite alle richieste ripetute");

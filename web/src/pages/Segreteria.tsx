@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
-import { api } from "../api";
+import { api, scaricaFile } from "../api";
 import type { CfgServer, Me } from "../types";
 import { fmtGiorno, fmtLunga, fmtMaiusc } from "../date";
 import { IcoCestino, IcoPiu, Loghi, Modale } from "../ui";
 
 interface GiornoS { data: string; tipo: string; nome: string; inizio: string; fine: string; orarioModificato?: boolean; fase: string; posti: number; occupati: number; attesa: number; chiusa: boolean; nota: string }
-interface Riepilogo { oggi: string; config: CfgServer; giorni: GiornoS[]; kpi: { figliDiversiMese: number; famiglie: number; occupazione7: number; attesaTotale: number; attesaGiorni: number; daApprovare: number } }
+interface Riepilogo { oggi: string; da: string; config: CfgServer; giorni: GiornoS[]; kpi: { figliDiversiMese: number; famiglie: number; occupazione7: number; attesaTotale: number; attesaGiorni: number; daApprovare: number } }
 interface Riga { id: string; stato: string; presenza: string; daStaff: boolean; figlio: string; eta: string; genitore: string; telefono: string; email: string; mese: number }
 interface Dettaglio { data: string; nome: string; inizio: string; fine: string; orarioModificato?: boolean; orarioStandard?: { inizio: string; fine: string }; fase: string; oggi: string; posti: number; chiusa: boolean; nota: string; iscritti: Riga[]; attesa: Riga[] }
-interface Famiglia { id: string; nome: string; email: string; telefono: string; stato: string; creato: string; figli: { id: string; nome: string; eta: string }[] }
-type Scheda = "giornate" | "famiglie" | "impostazioni";
+interface Famiglia { doppioni?: { figlio: string; altra: string }[]; id: string; nome: string; email: string; telefono: string; stato: string; creato: string; figli: { id: string; nome: string; eta: string }[] }
+type Scheda = "giornate" | "famiglie" | "dati" | "impostazioni";
 
+const spostaGiorni = (s: string, n: number) => { const d = new Date(Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10) + n)); return d.toISOString().slice(0, 10); };
 const meseTxt = (n: number) => (n === 0 ? "Nessuna giornata nel mese" : n + (n === 1 ? " giornata nel mese" : " giornate nel mese"));
 const orario = (g: { inizio: string; fine: string }) => g.inizio.replace(/^0/, "") + "–" + g.fine.replace(/^0/, "");
 
@@ -18,18 +19,21 @@ export default function Segreteria({ me, esci }: { me: Me; esci: () => void }) {
   const [scheda, setScheda] = useState<Scheda>("giornate");
   const [riep, setRiep] = useState<Riepilogo | null>(null);
   const [errore, setErrore] = useState("");
+  const [da, setDa] = useState(""); // primo giorno dell'elenco (vuoto = oggi)
+  const seg = me.utente.ruolo === "segreteria"; // l'educatrice non modifica giornate, impostazioni e prenotazioni
   const carica = useCallback(async () => {
-    try { setRiep(await api.get<Riepilogo>("/api/nido/staff/riepilogo")); setErrore(""); } catch (x: any) { setErrore(x.message); }
-  }, []);
+    try { setRiep(await api.get<Riepilogo>("/api/nido/staff/riepilogo" + (da ? "?da=" + da : ""))); setErrore(""); } catch (x: any) { setErrore(x.message); }
+  }, [da]);
   useEffect(() => { carica(); }, [carica]);
+  const schede: Scheda[] = seg ? ["giornate", "famiglie", "dati", "impostazioni"] : ["giornate", "famiglie", "dati"];
 
   return (
     <>
       <header className="sh-hd noprint">
         <div>
-          <div className="tt"><div className="marca" aria-hidden="true">N</div><div>Segreteria<small>Spazio gioco 0/6 · Nido di Quartu Sant'Elena</small></div></div>
+          <div className="tt"><div className="marca" aria-hidden="true">N</div><div>{seg ? "Segreteria" : "Educatrici"}<small>Spazio gioco 0/6 · Nido di Quartu Sant'Elena</small></div></div>
           <nav aria-label="Sezioni">
-            {(["giornate", "famiglie", "impostazioni"] as Scheda[]).map((s) => (
+            {schede.map((s) => (
               <button key={s} type="button" aria-current={scheda === s ? "page" : undefined} onClick={() => setScheda(s)}>
                 {fmtMaiusc(s)}{s === "famiglie" && riep && riep.kpi.daApprovare > 0 ? <span className="pill">{riep.kpi.daApprovare}</span> : null}
               </button>
@@ -40,8 +44,8 @@ export default function Segreteria({ me, esci }: { me: Me; esci: () => void }) {
       </header>
       <main className="wrap wide" style={{ paddingTop: 24 }}>
         {errore ? <div className="errore" role="alert" style={{ marginBottom: 14 }}>{errore}</div> : null}
-        {!riep ? <p>Un momento…</p> : scheda === "giornate" ? <Giornate riep={riep} ricarica={carica} vaiFamiglie={() => setScheda("famiglie")} /> :
-          scheda === "famiglie" ? <Famiglie ricarica={carica} /> : <Impostazioni ricarica={carica} />}
+        {!riep ? <p>Un momento…</p> : scheda === "giornate" ? <Giornate riep={riep} ricarica={carica} vaiFamiglie={() => setScheda("famiglie")} seg={seg} da={da} setDa={setDa} /> :
+          scheda === "famiglie" ? <Famiglie ricarica={carica} seg={seg} /> : scheda === "dati" ? <Dati oggi={riep.oggi} /> : <Impostazioni ricarica={carica} />}
         <Loghi />
       </main>
     </>
@@ -49,7 +53,7 @@ export default function Segreteria({ me, esci }: { me: Me; esci: () => void }) {
 }
 
 // ------------------------------------------------------------------ GIORNATE
-function Giornate({ riep, ricarica, vaiFamiglie }: { riep: Riepilogo; ricarica: () => Promise<void>; vaiFamiglie: () => void }) {
+function Giornate({ riep, ricarica, vaiFamiglie, seg, da, setDa }: { riep: Riepilogo; ricarica: () => Promise<void>; vaiFamiglie: () => void; seg: boolean; da: string; setDa: (d: string) => void }) {
   const [data, setData] = useState(riep.oggi);
   const [det, setDet] = useState<Dettaglio | null>(null);
   const [errore, setErrore] = useState("");
@@ -85,6 +89,7 @@ function Giornate({ riep, ricarica, vaiFamiglie }: { riep: Riepilogo; ricarica: 
 
   const tag = (g: GiornoS): [string, string] => {
     if (g.chiusa) return ["Chiusa", ""];
+    if (g.fase === "passata") return ["Passata", "g"];
     if (g.fase === "oggi") return ["In corso oggi", "g"];
     if (g.occupati >= g.posti) return ["Completa", "r"];
     if (g.fase === "fase2") return ["Fase 2", "y"];
@@ -95,7 +100,7 @@ function Giornate({ riep, ricarica, vaiFamiglie }: { riep: Riepilogo; ricarica: 
     <>
       <div className="noprint" style={{ marginBottom: 16 }}>
         <h1 style={{ fontSize: 32, fontWeight: 800 }}>Giornate</h1>
-        <p className="piccolo">{fmtMaiusc(fmtGiorno(riep.oggi))} {riep.oggi.slice(0, 4)} · prossimi {riep.config.giorniApertura} giorni</p>
+        <p className="piccolo">Oggi è {fmtGiorno(riep.oggi)} {riep.oggi.slice(0, 4)}</p>
       </div>
       <section className="kpis" aria-label="Riepilogo">
         <div className="kpi"><div className="l">Bambini/e diversi/e nel mese</div><div className="v">{k.figliDiversiMese} <span>su {k.famiglie} famiglie iscritte</span></div></div>
@@ -106,7 +111,16 @@ function Giornate({ riep, ricarica, vaiFamiglie }: { riep: Riepilogo; ricarica: 
 
       <div className="seg-griglia">
         <section className="elenco-g noprint" aria-label="Elenco giornate">
-          <h2>Prossime giornate</h2>
+          <h2>Giornate</h2>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", margin: "6px 0 10px" }}>
+            <button type="button" className="btn pic" onClick={() => setDa(spostaGiorni(riep.da, -7))}>‹ Settimana prima</button>
+            <button type="button" className="btn pic" onClick={() => setDa(spostaGiorni(riep.da, 7))}>Settimana dopo ›</button>
+            <button type="button" className="btn pic" onClick={() => { setDa(""); setData(riep.oggi); }}>Oggi</button>
+            <label className="piccolo" style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>Vai al
+              <input className="c" type="date" value={riep.da} style={{ minHeight: 40, padding: "4px 8px" }} onChange={(e) => { if (e.target.value) { setDa(e.target.value); setData(e.target.value); } }} />
+            </label>
+          </div>
+          <p className="piccolo" style={{ margin: "0 0 8px" }}>Dal {fmtGiorno(riep.da)} {riep.da.slice(0, 4)} al {fmtGiorno(riep.giorni[riep.giorni.length - 1]?.data || riep.da)}</p>
           {riep.giorni.map((g) => {
             const [t, tono] = tag(g);
             return (
@@ -133,14 +147,14 @@ function Giornate({ riep, ricarica, vaiFamiglie }: { riep: Riepilogo; ricarica: 
                     <p className="piccolo">{det.nome} · {orario(det)}{det.chiusa ? " · CHIUSA" : ""}{det.nota ? " · " + det.nota : ""}</p>
                   </div>
                   <div className="az">
-                    <button type="button" className="btn pic" onClick={() => setAggiungi(true)}><IcoPiu s={16} /> Aggiungi a mano</button>
+                    {seg ? <button type="button" className="btn pic" onClick={() => setAggiungi(true)}><IcoPiu s={16} /> Aggiungi a mano</button> : null}
                     <button type="button" className="btn pic" onClick={() => window.print()}>Stampa elenco</button>
                     <button type="button" className="btn pic" onClick={csv}>Esporta CSV</button>
                   </div>
                 </div>
                 <p style={{ margin: "10px 0 0", fontWeight: 700 }}>
                   {det.iscritti.length} di {det.posti} posti occupati
-                  {det.data === det.oggi ? <span className="piccolo"> · Presenti {det.iscritti.filter((r) => r.presenza === "presente").length} · Assenti {det.iscritti.filter((r) => r.presenza === "assente").length} · Da segnare {det.iscritti.filter((r) => !r.presenza).length}</span> : null}
+                  {det.data <= det.oggi ? <span className="piccolo"> · Presenti {det.iscritti.filter((r) => r.presenza === "presente").length} · Assenti {det.iscritti.filter((r) => r.presenza === "assente").length} · Da segnare {det.iscritti.filter((r) => !r.presenza).length}</span> : null}
                 </p>
                 <div className="tbl">
                   <div className="r h"><span>Bambino/a</span><span>Genitore e telefono</span><span>Presenza</span></div>
@@ -150,13 +164,13 @@ function Giornate({ riep, ricarica, vaiFamiglie }: { riep: Riepilogo; ricarica: 
                       <span><b>{r.figlio}</b><small>{r.eta} · {meseTxt(r.mese)}{r.daStaff ? " · inserito/a a mano" : ""}</small></span>
                       <span>{r.genitore}<small>{r.telefono}</small></span>
                       <span className="pr">
-                        {det.data === det.oggi ? (
+                        {det.data <= det.oggi ? (
                           <>
                             <button type="button" className="p" aria-pressed={r.presenza === "presente"} onClick={() => presenza(r, "presente")}>Presente</button>
                             <button type="button" className="a" aria-pressed={r.presenza === "assente"} onClick={() => presenza(r, "assente")}>Assente</button>
                           </>
                         ) : <span className="piccolo">Prenotato</span>}
-                        <button type="button" className="x noprint" onClick={() => setTogli(r)} aria-label={"Elimina la prenotazione di " + r.figlio}><IcoCestino s={16} /></button>
+                        {seg ? <button type="button" className="x noprint" onClick={() => setTogli(r)} aria-label={"Elimina la prenotazione di " + r.figlio}><IcoCestino s={16} /></button> : null}
                       </span>
                     </div>
                   ))}
@@ -173,14 +187,14 @@ function Giornate({ riep, ricarica, vaiFamiglie }: { riep: Riepilogo; ricarica: 
                         <span className="pos">{i + 1}</span>
                         <span className="nm"><b>{r.figlio}</b><small>{r.genitore} · {r.telefono}</small></span>
                         <span className="piccolo">{meseTxt(r.mese)}</span>
-                        <button type="button" className="linkbtn noprint" onClick={() => setTogli(r)}>Togli</button>
+                        {seg ? <button type="button" className="linkbtn noprint" onClick={() => setTogli(r)}>Togli</button> : null}
                       </div>
                     ))}
                   </>
                 )}
               </section>
 
-              <ImpostaGiornata det={det} fatto={tutto} />
+              {seg ? <ImpostaGiornata det={det} fatto={tutto} /> : null}
             </>
           ) : null}
         </div>
@@ -251,7 +265,7 @@ function AggiungiAMano({ data, chiudi, fatto }: { data: string; chiudi: () => vo
     try {
       const r = await api.post<{ ok: boolean; esito: string }>("/api/nido/staff/aggiungi", { data, figlio: id });
       if (r.ok) return fatto();
-      setMsg(r.esito === "gia" ? "È già prenotato/a per questa giornata." : r.esito === "piena" ? "La giornata è piena: aumenta i posti nelle impostazioni della giornata." : r.esito === "chiusa" ? "La giornata è chiusa." : "Non è possibile aggiungerlo/a.");
+      setMsg(r.esito === "gia" ? "È già prenotato/a per questa giornata." : r.esito === "altro" ? "Risulta già prenotato/a per questa giornata da un altro account (stesso nome e data di nascita)." : r.esito === "piena" ? "La giornata è piena: aumenta i posti nelle impostazioni della giornata." : r.esito === "chiusa" ? "La giornata è chiusa." : "Non è possibile aggiungerlo/a.");
     } catch (x: any) { setMsg(x.message); }
   }
   return (
@@ -275,7 +289,7 @@ function AggiungiAMano({ data, chiudi, fatto }: { data: string; chiudi: () => vo
 }
 
 // ------------------------------------------------------------------ FAMIGLIE
-function Famiglie({ ricarica }: { ricarica: () => Promise<void> }) {
+function Famiglie({ ricarica, seg }: { ricarica: () => Promise<void>; seg: boolean }) {
   const [elenco, setElenco] = useState<Famiglia[] | null>(null);
   const [errore, setErrore] = useState("");
   const [elimina, setElimina] = useState<Famiglia | null>(null);
@@ -303,12 +317,12 @@ function Famiglie({ ricarica }: { ricarica: () => Promise<void> }) {
         <input className="c" placeholder="Cerca per nome, email o bambino/a" value={filtro} onChange={(e) => setFiltro(e.target.value)} style={{ maxWidth: 420 }} />
         {!elenco ? <p>Un momento…</p> : lista.length === 0 ? <p className="piccolo" style={{ marginTop: 12 }}>Nessuna famiglia.</p> : lista.map((f) => (
           <div className="fam" key={f.id}>
-            <span><b>{f.nome}</b> <span className={"stato-b " + f.stato}>{etichetta[f.stato]}</span><small>{f.telefono} · {f.email}</small><small>Registrata il {fmtLunga(f.creato)}</small></span>
+            <span><b>{f.nome}</b> <span className={"stato-b " + f.stato}>{etichetta[f.stato]}</span><small>{f.telefono} · {f.email}</small><small>Registrata il {fmtLunga(f.creato)}</small>{f.doppioni && f.doppioni.length ? <small style={{ color: "#6e4200", fontWeight: 800 }}>Possibile doppione: {f.doppioni.map((d) => d.figlio + " risulta anche nell'account di " + d.altra).join("; ")}</small> : null}</span>
             <span>{f.figli.map((x) => <small key={x.id} style={{ color: "#22282d" }}>{x.nome} · {x.eta}</small>)}</span>
             <span className="az">
               {f.stato !== "approvato" ? <button type="button" className="btn pic pieno" onClick={() => stato(f, "approvato")}>Approva</button> : null}
               {f.stato === "in_attesa" ? <button type="button" className="btn pic" onClick={() => stato(f, "rifiutato")}>Rifiuta</button> : null}
-              <button type="button" className="linkbtn" onClick={() => setElimina(f)}>Elimina account</button>
+              {seg ? <button type="button" className="linkbtn" onClick={() => setElimina(f)}>Elimina account</button> : null}
             </span>
           </div>
         ))}
@@ -427,3 +441,37 @@ function ChiusureProgrammate({ ricarica }: { ricarica: () => Promise<void> }) {
   );
 }
 
+
+// ------------------------------------------------------------------ DATI (esportazione)
+function Dati({ oggi }: { oggi: string }) {
+  const [da, setDa] = useState("");
+  const [a, setA] = useState("");
+  const [msg, setMsg] = useState("");
+  const [lavoro, setLavoro] = useState(false);
+  async function scarica(e: React.FormEvent) {
+    e.preventDefault();
+    setLavoro(true); setMsg("");
+    try {
+      const q = [da ? "da=" + da : "", a ? "a=" + a : ""].filter(Boolean).join("&");
+      await scaricaFile("/api/nido/staff/export" + (q ? "?" + q : ""), "spazio-gioco-dati-" + oggi + ".csv");
+      setMsg("File scaricato.");
+    } catch (x: any) { setMsg(x.message); } finally { setLavoro(false); }
+  }
+  return (
+    <>
+      <h1 style={{ fontSize: 32, fontWeight: 800, marginBottom: 12 }}>Dati</h1>
+      <section className="sec">
+        <p>Scarica un unico file CSV con le prenotazioni, le presenze e i dati di famiglie e bambini/e: ogni riga è una prenotazione, con accanto i dati del bambino/a e del genitore. Si apre con Excel e si può dare in analisi a Claude.</p>
+        <form className="stack" onSubmit={scarica} style={{ marginTop: 12 }}>
+          <div className="riga2">
+            <label className="f"><span>Dal (facoltativo)</span><input className="c" type="date" value={da} onChange={(e) => setDa(e.target.value)} /></label>
+            <label className="f"><span>Al (facoltativo)</span><input className="c" type="date" min={da || undefined} value={a} onChange={(e) => setA(e.target.value)} /></label>
+          </div>
+          <p className="piccolo" style={{ margin: 0 }}>Le date si riferiscono al giorno della prenotazione. Senza date si scarica tutto dall'inizio del servizio, compresi i bambini/e iscritti/e che non hanno ancora prenotato.</p>
+          <div style={{ display: "flex", gap: 12, alignItems: "center" }}><button className="btn pic pieno" type="submit" disabled={lavoro}>{lavoro ? "Un momento…" : "Scarica il CSV"}</button>{msg ? <span className="piccolo">{msg}</span> : null}</div>
+        </form>
+        <div className="avviso" style={{ marginTop: 16 }}><span>Il file contiene dati personali di minori e delle loro famiglie: conservalo solo dove serve, non inoltrarlo e cancellalo quando hai finito.</span></div>
+      </section>
+    </>
+  );
+}

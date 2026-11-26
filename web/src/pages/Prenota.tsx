@@ -3,7 +3,7 @@ import R from "../regole.generated.js";
 import type { Motivo } from "../regole.generated.js";
 import { api } from "../api";
 import type { Calendario, Esito, Giorno, Me } from "../types";
-import { ddmm, elencoNomi, fmtBreve, fmtGiorno, fmtLunga } from "../date";
+import { fmtMaiusc, ddmm, elencoNomi, fmtBreve, fmtGiorno, fmtLunga } from "../date";
 import { CONTATTI, IcoAvviso, IcoCalendario, IcoCestino, IcoCheck, IcoInfo, Intestazione, Modale, Piede } from "../ui";
 
 type Sel = Record<string, Record<string, true>>; // idFiglio → { data → true }
@@ -47,7 +47,8 @@ export default function Prenota({ me, esci }: { me: Me; esci: () => void }) {
         const pressed = !!sel[f.id]?.[g.data];
         const motivo = !existing && !pressed && !chiusoPerTutti && g.fase === "fase1" ? R.limite(impegni(f.id, g.data), g.data, cfg) : null;
         const eta = !existing && !chiusoPerTutti ? R.idoneo(f.nascita, g.data) : "";
-        return { f, gf, existing, pressed, blocked: !!motivo || !!eta, motivo, eta };
+        const altro = !existing && !chiusoPerTutti && !!gf.altro;
+        return { f, gf, existing, pressed, blocked: !!motivo || !!eta || altro, motivo, eta, altro };
       });
       const existing = sts.length > 0 && sts.every((x) => x.existing);
       const elig = sts.filter((x) => !x.existing && !x.blocked && !chiusoPerTutti);
@@ -68,7 +69,7 @@ export default function Prenota({ me, esci }: { me: Me; esci: () => void }) {
       if (blocked) {
         const m = sts.find((x) => x.motivo)?.motivo;
         const et = sts.find((x) => x.eta);
-        badge = m ? motivoTesto(m) : et ? (et.eta === "piccolo" ? "Dal " + fmtBreve(et.f.dal) : "Oltre i 6 anni") : "Limite raggiunto";
+        badge = m ? motivoTesto(m) : et ? (et.eta === "piccolo" ? "Dal " + fmtBreve(et.f.dal) : "Oltre i 6 anni") : sts.some((x) => x.altro) ? "Già prenotato" : "Limite raggiunto";
         tono = "grigio";
       }
       if (existing) { badge = attesa ? "In lista d'attesa" : "Prenotata"; tono = attesa ? "mioatt" : "mio"; }
@@ -80,8 +81,10 @@ export default function Prenota({ me, esci }: { me: Me; esci: () => void }) {
       if (g.orarioModificato) orario += " · orario diverso dal solito";
       if (g.nota) orario += " · " + g.nota;
       if (isAll && !blocked && !existing) {
-        const fuori = sts.filter((x) => x.blocked && !x.eta).map((x) => x.f.nome);
+        const fuori = sts.filter((x) => x.blocked && !x.eta && !x.altro).map((x) => x.f.nome);
         if (fuori.length) orario += " · " + elencoNomi(fuori) + " non disponibile (limite raggiunto)";
+        const giaAltro = sts.filter((x) => x.altro).map((x) => x.f.nome);
+        if (giaAltro.length) orario += " · per " + elencoNomi(giaAltro) + " risulta già una prenotazione: contatta il Nido";
         const nonEta = sts.filter((x) => x.eta).map((x) => x.f.nome);
         if (nonEta.length) orario += " · " + elencoNomi(nonEta) + " non può frequentare in questa data (età)";
       }
@@ -141,7 +144,7 @@ export default function Prenota({ me, esci }: { me: Me; esci: () => void }) {
         const dove = fmtBreve(e.data), chi = primo(e.figlio);
         if (e.esito === "prenotata") return { riga: chi + " · " + dove + " · prenotata", ok: true };
         if (e.esito === "attesa") return { riga: chi + " · " + dove + " · in lista d'attesa", ok: true };
-        const motivo = e.esito === "piccolo" ? "non ha ancora 18 mesi" + (e.dal ? ", dal " + fmtBreve(e.dal) : "") : e.esito === "grande" ? "ha compiuto 7 anni" : e.esito === "limite" ? "limite raggiunto" : e.esito === "gia" ? "già prenotata" : e.esito === "chiusa" ? "giornata chiusa" : "non prenotabile";
+        const motivo = e.esito === "piccolo" ? "non ha ancora 18 mesi" + (e.dal ? ", dal " + fmtBreve(e.dal) : "") : e.esito === "grande" ? "ha compiuto 7 anni" : e.esito === "limite" ? "limite raggiunto" : e.esito === "gia" ? "già prenotata" : e.esito === "altro" ? "risulta già una prenotazione: contatta il Nido" : e.esito === "chiusa" ? "giornata chiusa" : "non prenotabile";
         return { riga: chi + " · " + dove + " · non prenotata (" + motivo + ")", ok: false };
       });
       setEsiti(righe); setSel({});
@@ -251,6 +254,7 @@ export default function Prenota({ me, esci }: { me: Me; esci: () => void }) {
                 </div>
               ))}
             </div>
+            <Storico oggi={cal.oggi} />
             <p className="piccolo" style={{ marginTop: 18 }}>Non trovi la giornata che cerchi? Contatta il Nido: <b>{CONTATTI.telefono} · {CONTATTI.email}</b></p>
           </div>
 
@@ -294,3 +298,41 @@ export default function Prenota({ me, esci }: { me: Me; esci: () => void }) {
   );
 }
 
+
+// Giornate passate prenotate, con la presenza segnata dalla Segreteria (un mese alla volta)
+const MESI_IT = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
+function Storico({ oggi }: { oggi: string }) {
+  const meseOggi = oggi.slice(0, 7);
+  const [mese, setMese] = useState(meseOggi);
+  const [righe, setRighe] = useState<{ data: string; figlio: string; presenza: string }[] | null>(null);
+  const [errore, setErrore] = useState("");
+  useEffect(() => {
+    setRighe(null);
+    api.get<{ righe: { data: string; figlio: string; presenza: string }[] }>("/api/nido/storico?mese=" + mese).then((r) => { setRighe(r.righe); setErrore(""); }).catch((x) => setErrore(x.message));
+  }, [mese]);
+  const sposta = (n: number) => { const t = +mese.slice(0, 4) * 12 + (+mese.slice(5, 7) - 1) + n; const y = Math.floor(t / 12), m = (t % 12) + 1; setMese(y + "-" + (m < 10 ? "0" : "") + m); };
+  const nome = MESI_IT[+mese.slice(5, 7) - 1] + " " + mese.slice(0, 4);
+  const pres = (p: string) => (p === "presente" ? "Presente" : p === "assente" ? "Assente" : "Presenza non segnata");
+  return (
+    <section style={{ marginTop: 28 }} aria-label="Giornate passate">
+      <h2 style={{ fontSize: 22, fontWeight: 800 }}>Le giornate passate</h2>
+      <p className="piccolo" style={{ margin: "4px 0 10px" }}>Qui vedi le giornate che avevi prenotato e se il bambino/a risultava presente.</p>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 8 }}>
+        <button type="button" className="btn pic" onClick={() => sposta(-1)}>‹ Mese prima</button>
+        <b style={{ minWidth: 150, textAlign: "center" }}>{fmtMaiusc(nome)}</b>
+        <button type="button" className="btn pic" disabled={mese >= meseOggi} onClick={() => sposta(1)}>Mese dopo ›</button>
+      </div>
+      {errore ? <div className="errore" role="alert">{errore}</div> : null}
+      {!righe ? <p className="piccolo">Un momento…</p> : righe.length === 0 ? <p className="piccolo">Nessuna giornata passata prenotata in questo mese.</p> : (
+        <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 6 }}>
+          {righe.map((r, i) => (
+            <li key={i} style={{ display: "flex", justifyContent: "space-between", gap: 12, background: "#fff", border: "1px solid #e1dacd", borderRadius: 12, padding: "10px 14px" }}>
+              <span><b>{fmtMaiusc(fmtGiorno(r.data))}</b> · {r.figlio}</span>
+              <span style={{ fontWeight: 700, color: r.presenza === "presente" ? "#164a40" : r.presenza === "assente" ? "#8a2a1f" : "#4a525a" }}>{pres(r.presenza)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}

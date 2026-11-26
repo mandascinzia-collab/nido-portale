@@ -32,6 +32,25 @@ async function chiama<T>(metodo: string, percorso: string, corpo?: unknown): Pro
   return j as T;
 }
 
+// Scarica un file di testo protetto (per esempio il CSV) e lo salva sul computer
+export async function scaricaFile(percorso: string, nomeFile: string): Promise<void> {
+  const t = leggiToken();
+  let r: Response;
+  try { r = await fetch(BASE + percorso, { headers: t ? { Authorization: t } : {} }); }
+  catch { throw new ErroreApi(0, "Non riesco a collegarmi al server. Controlla la connessione e riprova."); }
+  if (!r.ok) {
+    let msg = "Qualcosa non ha funzionato. Riprova.";
+    try { const j = await r.json(); msg = j.errore || j.message || msg; } catch { /* nessun dettaglio */ }
+    throw new ErroreApi(r.status, msg);
+  }
+  const blob = await r.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = nomeFile;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
 export const api = {
   get: <T,>(p: string) => chiama<T>("GET", p),
   post: <T,>(p: string, b?: unknown) => chiama<T>("POST", p, b ?? {}),

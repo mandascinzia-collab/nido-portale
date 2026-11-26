@@ -103,6 +103,12 @@ function orarioGiorno(data, g) {
   return { tipo: o.tipo, nome: o.nome, inizio: o.inizio, fine: o.fine, inizioMin: o.inizioMin, modificato: false, standard: { inizio: o.inizio, fine: o.fine } };
 }
 
+// Ruolo di un account: "segreteria", "educatrice" oppure "famiglia" (anche se il campo è vuoto)
+function ruoloDi(u) {
+  const r = u.getString("ruolo");
+  return r === "segreteria" || r === "educatrice" ? r : "famiglia";
+}
+
 function giornata(app, data) {
   try { return app.findFirstRecordByFilter("giornate", "data = {:d}", { d: data }); } catch (_) { return null; }
 }
@@ -117,19 +123,42 @@ function chiusaGiornata(app, data) {
 function occupati(app, data) { return app.countRecords("prenotazioni", $dbx.hashExp({ data: data, stato: "prenotata" })); }
 function inAttesa(app, data) { return app.countRecords("prenotazioni", $dbx.hashExp({ data: data, stato: "attesa" })); }
 
+// Lo stesso bambino/a può essere stato inserito da due account (per esempio due genitori separati).
+// Lo riconosciamo da nome + cognome + data di nascita (senza badare a maiuscole, spazi, apostrofi o all'ordine nome/cognome).
+function chiaveNome(f) {
+  return (f.getString("nome") + " " + f.getString("cognome")).toLowerCase().replace(/[’'`´.\-]/g, "").split(/\s+/).filter(Boolean).sort().join(" ");
+}
+// id di tutte le schede che sono la stessa persona (compresa la scheda data)
+function stessoFiglio(app, figlio) {
+  const ids = [figlio.id], key = chiaveNome(figlio);
+  const rs = app.findRecordsByFilter("figli", "nascita = {:n} && attivo = true", "", 200, 0, { n: figlio.getString("nascita") });
+  for (const r of rs) if (r.id !== figlio.id && chiaveNome(r) === key) ids.push(r.id);
+  return ids;
+}
+function idsFiglio(app, figlioId) {
+  try { return stessoFiglio(app, app.findRecordById("figli", figlioId)); } catch (_) { return [figlioId]; }
+}
+// pezzo di filtro "figlio = {:f0} || figlio = {:f1} ..." e relativi parametri
+function filtroFigli(ids, extra) {
+  const params = Object.assign({}, extra || {});
+  const parti = ids.map((id, i) => { params["f" + i] = id; return "figlio = {:f" + i + "}"; });
+  return { sql: "(" + parti.join(" || ") + ")", params };
+}
+
 // date già prenotate (non in lista d'attesa) da un/a bambino/a, in una finestra attorno a "data"
 function impegnate(app, figlioId, data, escludiId) {
-  const rs = app.findRecordsByFilter("prenotazioni", "figlio = {:f} && stato = 'prenotata' && data >= {:a} && data <= {:b}", "data", 2000, 0,
-    { f: figlioId, a: R.aggiungi(data, -62), b: R.aggiungi(data, 62) });
+  const fl = filtroFigli(idsFiglio(app, figlioId), { a: R.aggiungi(data, -62), b: R.aggiungi(data, 62) });
+  const rs = app.findRecordsByFilter("prenotazioni", fl.sql + " && stato = 'prenotata' && data >= {:a} && data <= {:b}", "data", 2000, 0, fl.params);
   return rs.filter((r) => r.id !== escludiId).map((r) => r.getString("data"));
 }
 function giornateNelMese(app, figlioId, data) {
-  return app.countRecords("prenotazioni", $dbx.exp("figlio = {:f} AND stato = 'prenotata' AND data LIKE {:m}", { f: figlioId, m: R.mese(data) + "-%" }));
+  const fl = filtroFigli(idsFiglio(app, figlioId), { m: R.mese(data) + "-%" });
+  return app.findRecordsByFilter("prenotazioni", fl.sql + " && stato = 'prenotata' && data ~ {:m}", "", 2000, 0, fl.params).length;
 }
 
 // Esito di una richiesta di prenotazione per UN bambino/a e UNA data.
 // opts.staff = true → inserimento a mano: niente limiti né finestre (solo la data non deve essere passata).
-// Ritorna { esito: "prenotata" | "attesa" | "gia" | "limite" | "chiusa" | "piccolo" | "grande" | "fuori" | "domenica" | "non_aperta", motivo? }
+// Ritorna { esito: "prenotata" | "attesa" | "gia" | "altro" | "limite" | "chiusa" | "piccolo" | "grande" | "fuori" | "domenica" | "non_aperta", motivo? }
 function prenotaUno(tx, cfg, ora, famiglia, figlio, data, opts) {
   const staff = !!(opts && opts.staff);
   if (!R.valida(data)) return { esito: "fuori" };
@@ -148,6 +177,9 @@ function prenotaUno(tx, cfg, ora, famiglia, figlio, data, opts) {
 
   const gia = tx.countRecords("prenotazioni", $dbx.exp("figlio = {:f} AND data = {:d} AND stato != 'annullata'", { f: figlio.id, d: data }));
   if (gia > 0) return { esito: "gia" };
+  // lo stesso bambino/a già prenotato da un altro account (per esempio l'altro genitore)
+  const fl = filtroFigli(stessoFiglio(tx, figlio), { d: data });
+  if (tx.findRecordsByFilter("prenotazioni", fl.sql + " && data = {:d} && stato != 'annullata'", "", 1, 0, fl.params).length > 0) return { esito: "altro" };
 
   if (!staff && fase === "fase1") {
     const motivo = R.limite(impegnate(tx, figlio.id, data), data, cfg);
@@ -239,5 +271,5 @@ function eta(nascita, oggi) {
 function nomeFiglio(f) { return f.getString("nome") + " " + f.getString("cognome"); }
 
 module.exports = { R, FIRMA, dataIt, romeNow, adesso, clean, validEmail, impostazioni, cfgPubblica, sitoUrl, mail, mailPostoAssegnato,
-  giornata, postiGiornata, chiusaGiornata, occupati, inAttesa, impegnate, giornateNelMese, prenotaUno, promuovi, inviaAssegnati,
-  promuoviDate, orarioGiorno, eta, mesiEta, controllaNascita, avvisoPiccolo, nomeFiglio };
+  giornata, postiGiornata, chiusaGiornata, occupati, inAttesa, impegnate, giornateNelMese, chiaveNome, stessoFiglio, idsFiglio, filtroFigli, prenotaUno, promuovi, inviaAssegnati,
+  promuoviDate, ruoloDi, orarioGiorno, eta, mesiEta, controllaNascita, avvisoPiccolo, nomeFiglio };

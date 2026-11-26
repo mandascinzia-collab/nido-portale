@@ -44,7 +44,7 @@ routerAdd("POST", "/api/nido/registrazione", (e) => {
       u.setPassword(password);
       u.set("nome", nome); u.set("cognome", cognome); u.set("telefono", telefono);
       u.set("stato", cfg.approvazione ? "in_attesa" : "approvato");
-      u.set("staff", false);
+      u.set("ruolo", "famiglia");
       tx.save(u);
       const col = tx.findCollectionByNameOrId("figli");
       for (const f of fc) {
@@ -86,7 +86,7 @@ routerAdd("GET", "/api/nido/me", (e) => {
   const ora = L.adesso();
   return e.json(200, {
     utente: { id: u.id, email: u.email(), nome: u.getString("nome"), cognome: u.getString("cognome"), telefono: u.getString("telefono"),
-      stato: u.getString("stato"), staff: u.getBool("staff") },
+      stato: u.getString("stato"), staff: L.ruoloDi(u) !== "famiglia", ruolo: L.ruoloDi(u) },
     figli: figli.map((f) => ({ id: f.id, nome: f.getString("nome"), cognome: f.getString("cognome"), nascita: f.getString("nascita"), eta: L.eta(f.getString("nascita"), ora.oggi), dal: L.R.dataInizio(f.getString("nascita")), fino: L.R.dataFine(f.getString("nascita")) })),
     config: L.cfgPubblica(cfg),
     oggi: ora.oggi,
@@ -118,6 +118,16 @@ routerAdd("GET", "/api/nido/calendario", (e) => {
   const ov = {};
   for (const g of $app.findRecordsByFilter("giornate", "data >= {:a} && data <= {:b}", "data", 1000, 0, { a: ora.oggi, b: ultimo })) ov[g.getString("data")] = g;
 
+  // giornate in cui lo stesso bambino/a è già prenotato da un altro account
+  const gruppo = {}, altroPer = {};
+  for (const f of figli) {
+    const ids = L.stessoFiglio($app, f);
+    gruppo[f.id] = ids;
+    if (ids.length > 1) {
+      altroPer[f.id] = {};
+      for (const r of tutte) if (ids.indexOf(r.getString("figlio")) >= 0 && r.getString("famiglia") !== u.id) altroPer[f.id][r.getString("data")] = true;
+    }
+  }
   const giorni = [];
   for (let i = 0; ; i++) {
     const d = R.aggiungi(ora.oggi, i);
@@ -131,14 +141,15 @@ routerAdd("GET", "/api/nido/calendario", (e) => {
       chiusa: !!(g && g.getBool("chiusa")), nota: g ? g.getString("nota") : "",
       posti: g && g.getInt("posti") > 0 ? g.getInt("posti") : cfg.posti, occupati: c.occ, attesa: c.att,
       eliminabile: R.eliminabile(ora.oggi, ora.min, d, cfg, o.inizioMin),
-      figli: figli.map((f) => { const m = mie[d + "|" + f.id]; return m ? { id: f.id, stato: m.stato, pid: m.id } : { id: f.id, stato: null, pid: null }; }),
+      figli: figli.map((f) => { const m = mie[d + "|" + f.id]; return m ? { id: f.id, stato: m.stato, pid: m.id } : { id: f.id, stato: null, pid: null, altro: !!(altroPer[f.id] && altroPer[f.id][d]) }; }),
     });
   }
   // date già prenotate da ciascun/a figlio/a (servono a calcolare i limiti anche sul sito)
   const da = R.aggiungi(ora.oggi, -62);
   const impegni = {};
   for (const f of figli) {
-    impegni[f.id] = $app.findRecordsByFilter("prenotazioni", "figlio = {:f} && stato = 'prenotata' && data >= {:d}", "data", 2000, 0, { f: f.id, d: da }).map((r) => r.getString("data"));
+    const fl = L.filtroFigli(gruppo[f.id], { d: da });
+    impegni[f.id] = $app.findRecordsByFilter("prenotazioni", fl.sql + " && stato = 'prenotata' && data >= {:d}", "data", 2000, 0, fl.params).map((r) => r.getString("data"));
   }
   return e.json(200, { oggi: ora.oggi, ultimoPrenotabile: R.aggiungi(ora.oggi, cfg.giorniApertura), config: L.cfgPubblica(cfg), approvato: u.getString("stato") === "approvato", giorni, impegni });
 }, $apis.requireAuth("users"));
@@ -217,9 +228,16 @@ routerAdd("POST", "/api/nido/figlio", (e) => {
 }, $apis.requireAuth("users"));
 
 // ======================= SEGRETERIA =======================
+// soloStaff: Segreteria ed educatrici. soloSegreteria: solo la Segreteria (impostazioni, chiusure, prenotazioni a mano, eliminazioni).
 const soloStaff = (e) => {
   const u = $app.findRecordById("users", e.auth.id);
-  if (!u.getBool("staff") || u.getString("stato") !== "approvato") throw new ForbiddenError("Riservato alla Segreteria.");
+  const r = u.getString("ruolo");
+  if ((r !== "segreteria" && r !== "educatrice") || u.getString("stato") !== "approvato") throw new ForbiddenError("Riservato alla Segreteria.");
+  return e.next();
+};
+const soloSegreteria = (e) => {
+  const u = $app.findRecordById("users", e.auth.id);
+  if (u.getString("ruolo") !== "segreteria" || u.getString("stato") !== "approvato") throw new ForbiddenError("Questa operazione è riservata alla Segreteria.");
   return e.next();
 };
 
@@ -227,36 +245,121 @@ routerAdd("GET", "/api/nido/staff/riepilogo", (e) => {
   const L = require(`${__hooks}/nido_lib.js`);
   const R = L.R;
   const cfg = L.impostazioni($app), ora = L.adesso();
-  const ultimo = R.aggiungi(ora.oggi, cfg.giorniApertura);
-  const rs = $app.findRecordsByFilter("prenotazioni", "data >= {:a} && data <= {:b} && stato != 'annullata'", "data", 20000, 0, { a: ora.oggi, b: ultimo });
+  // finestra mostrata: 31 giorni a partire da "da" (anche nel passato o nel futuro); senza "da" parte da oggi
+  let da = L.clean(e.request.url.query().get("da"), 10);
+  if (!R.valida(da)) da = ora.oggi;
+  if (da < "2020-01-01") da = "2020-01-01";
+  if (da > R.aggiungi(ora.oggi, 800)) da = R.aggiungi(ora.oggi, 800);
+  const fineFin = R.aggiungi(da, cfg.giorniApertura);
+  const ultimoOggi = R.aggiungi(ora.oggi, cfg.giorniApertura);
+  const a0 = da < ora.oggi ? da : ora.oggi, b0 = fineFin > ultimoOggi ? fineFin : ultimoOggi;
+  const rs = $app.findRecordsByFilter("prenotazioni", "data >= {:a} && data <= {:b} && stato != 'annullata'", "data", 50000, 0, { a: a0, b: b0 });
   const c = {};
   for (const r of rs) { const d = r.getString("data"); if (!c[d]) c[d] = { occ: 0, att: 0 }; if (r.getString("stato") === "prenotata") c[d].occ++; else c[d].att++; }
   const ov = {};
-  for (const g of $app.findRecordsByFilter("giornate", "data >= {:a} && data <= {:b}", "data", 1000, 0, { a: ora.oggi, b: ultimo })) ov[g.getString("data")] = g;
-  const giorni = [];
-  let occ7 = 0, cap7 = 0, attesaTot = 0, giorniAttesa = 0;
-  for (let i = 0; i <= cfg.giorniApertura; i++) {
-    const d = R.aggiungi(ora.oggi, i);
-    if (R.isDomenica(d)) continue;
+  for (const g of $app.findRecordsByFilter("giornate", "data >= {:a} && data <= {:b}", "data", 2000, 0, { a: a0, b: b0 })) ov[g.getString("data")] = g;
+  const info = (d) => {
     const g = ov[d], x = c[d] || { occ: 0, att: 0 };
     const posti = g && g.getInt("posti") > 0 ? g.getInt("posti") : cfg.posti;
     const chiusa = !!(g && g.getBool("chiusa"));
     const o = L.orarioGiorno(d, g);
-    giorni.push({ data: d, tipo: o.tipo, nome: o.nome, inizio: o.inizio, fine: o.fine, orarioModificato: o.modificato, fase: R.fase(ora.oggi, d, cfg), posti, occupati: x.occ, attesa: x.att, chiusa, nota: g ? g.getString("nota") : "" });
-    if (i <= 7 && !chiusa) { occ7 += x.occ; cap7 += posti; }
-    if (x.att > 0) { attesaTot += x.att; giorniAttesa++; }
+    return { data: d, tipo: o.tipo, nome: o.nome, inizio: o.inizio, fine: o.fine, orarioModificato: o.modificato, fase: R.fase(ora.oggi, d, cfg), posti, occupati: x.occ, attesa: x.att, chiusa, nota: g ? g.getString("nota") : "" };
+  };
+  const giorni = [];
+  for (let i = 0; i <= cfg.giorniApertura; i++) {
+    const d = R.aggiungi(da, i);
+    if (!R.isDomenica(d)) giorni.push(info(d));
+  }
+  // indicatori: sempre riferiti a oggi e ai prossimi giorni
+  let occ7 = 0, cap7 = 0, attesaTot = 0, giorniAttesa = 0;
+  for (let i = 0; i <= cfg.giorniApertura; i++) {
+    const d = R.aggiungi(ora.oggi, i);
+    if (R.isDomenica(d)) continue;
+    const g = info(d);
+    if (i <= 7 && !g.chiusa) { occ7 += g.occupati; cap7 += g.posti; }
+    if (g.attesa > 0) { attesaTot += g.attesa; giorniAttesa++; }
   }
   const mese = R.mese(ora.oggi);
   const delMese = $app.findRecordsByFilter("prenotazioni", "data ~ {:m} && stato = 'prenotata'", "", 20000, 0, { m: mese + "-%" });
   const diversi = {};
   for (const r of delMese) diversi[r.getString("figlio")] = 1;
-  const famiglie = $app.countRecords("users", $dbx.exp("staff = 0 AND stato = 'approvato'"));
-  const daApprovare = $app.countRecords("users", $dbx.exp("staff = 0 AND stato = 'in_attesa'"));
+  const famiglie = $app.countRecords("users", $dbx.exp("(ruolo = 'famiglia' OR ruolo = '') AND stato = 'approvato'"));
+  const daApprovare = $app.countRecords("users", $dbx.exp("(ruolo = 'famiglia' OR ruolo = '') AND stato = 'in_attesa'"));
   return e.json(200, {
-    oggi: ora.oggi, config: L.cfgPubblica(cfg), giorni,
+    oggi: ora.oggi, da, config: L.cfgPubblica(cfg), giorni,
     kpi: { figliDiversiMese: Object.keys(diversi).length, famiglie, occupazione7: cap7 ? Math.round((occ7 / cap7) * 100) : 0, attesaTotale: attesaTot, attesaGiorni: giorniAttesa, daApprovare },
   });
 }, $apis.requireAuth("users"), soloStaff);
+
+// Esportazione dei dati in un unico CSV (una riga per prenotazione, con famiglia e bambino/a). Filtro facoltativo da/a sulla data della giornata.
+routerAdd("GET", "/api/nido/staff/export", (e) => {
+  const L = require(`${__hooks}/nido_lib.js`);
+  const R = L.R;
+  const q = e.request.url.query();
+  const da = L.clean(q.get("da"), 10), a = L.clean(q.get("a"), 10);
+  if (da && !R.valida(da)) return e.json(400, { ok: false, errore: "Data «dal» non valida." });
+  if (a && !R.valida(a)) return e.json(400, { ok: false, errore: "Data «al» non valida." });
+  if (da && a && a < da) return e.json(400, { ok: false, errore: "La data «al» è prima della data «dal»." });
+  const ora = L.adesso();
+  const cella = (v) => {
+    let t = String(v === null || v === undefined ? "" : v);
+    if (/^[=+\-@]/.test(t)) t = "'" + t;
+    return '"' + t.replace(/"/g, '""') + '"';
+  };
+  const riga = (arr) => arr.map(cella).join(";");
+  const GIORNI = ["domenica", "lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato"];
+  const utenti = {};
+  for (const u of $app.findAllRecords("users")) utenti[u.id] = u;
+  const figli = {};
+  for (const f of $app.findAllRecords("figli")) figli[f.id] = f;
+  const colonne = ["data_giornata", "giorno_settimana", "stato_prenotazione", "presenza", "inserita_dalla_segreteria", "prenotata_il",
+    "id_bambino", "bambino_nome", "bambino_cognome", "bambino_data_nascita", "genitore_nome", "genitore_cognome", "genitore_email", "genitore_telefono", "stato_account", "account_creato_il"];
+  const righe = [riga(colonne)];
+  const anagrafica = (f) => {
+    const u = utenti[f ? f.getString("famiglia") : ""];
+    return [f ? f.id : "", f ? f.getString("nome") : "", f ? f.getString("cognome") : "", f ? f.getString("nascita") : "",
+      u ? u.getString("nome") : "", u ? u.getString("cognome") : "", u ? u.email() : "", u ? u.getString("telefono") : "", u ? u.getString("stato") : "", u ? u.getString("created").slice(0, 10) : ""];
+  };
+  const filtro = [];
+  const par = {};
+  if (da) { filtro.push("data >= {:da}"); par.da = da; }
+  if (a) { filtro.push("data <= {:a}"); par.a = a; }
+  const pren = $app.findRecordsByFilter("prenotazioni", filtro.length ? filtro.join(" && ") : "id != ''", "data,created", 200000, 0, par);
+  const conPren = {};
+  for (const r of pren) {
+    const f = figli[r.getString("figlio")];
+    conPren[r.getString("figlio")] = true;
+    const d = r.getString("data");
+    righe.push(riga([d, GIORNI[R.dow(d)], r.getString("stato"), r.getString("presenza"), r.getBool("da_staff") ? "sì" : "no", r.getString("created").slice(0, 10)].concat(anagrafica(f))));
+  }
+  // senza filtro: anche i bambini/e iscritti/e che non hanno mai prenotato
+  if (!da && !a) {
+    for (const id in figli) {
+      if (conPren[id]) continue;
+      const f = figli[id];
+      const u = utenti[f.getString("famiglia")];
+      if (!u || L.ruoloDi(u) !== "famiglia") continue;
+      righe.push(riga(["", "", "", "", "", ""].concat(anagrafica(f))));
+    }
+  }
+  e.response.header().set("Content-Type", "text/csv; charset=utf-8");
+  return e.string(200, "\uFEFF" + righe.join("\r\n") + "\r\n");
+}, $apis.requireAuth("users"), soloStaff);
+
+// Storico della famiglia: le giornate passate prenotate, con la presenza segnata. ?mese=AAAA-MM
+routerAdd("GET", "/api/nido/storico", (e) => {
+  const L = require(`${__hooks}/nido_lib.js`);
+  const ora = L.adesso();
+  let mese = L.clean(e.request.url.query().get("mese"), 7);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mese)) mese = L.R.mese(ora.oggi);
+  const rs = $app.findRecordsByFilter("prenotazioni", "famiglia = {:f} && stato = 'prenotata' && data ~ {:m} && data < {:o}", "data", 500, 0, { f: e.auth.id, m: mese + "-%", o: ora.oggi });
+  const righe = rs.map((r) => {
+    let nome = "";
+    try { nome = $app.findRecordById("figli", r.getString("figlio")).getString("nome"); } catch (_) {}
+    return { data: r.getString("data"), figlio: nome, presenza: r.getString("presenza") };
+  });
+  return e.json(200, { mese, oggi: ora.oggi, righe });
+}, $apis.requireAuth("users"));
 
 routerAdd("GET", "/api/nido/staff/giornata", (e) => {
   const L = require(`${__hooks}/nido_lib.js`);
@@ -308,7 +411,7 @@ routerAdd("GET", "/api/nido/staff/figli", (e) => {
     const u = $app.findRecordById("users", f.getString("famiglia"));
     return { id: f.id, nome: L.nomeFiglio(f), genitore: u.getString("nome") + " " + u.getString("cognome"), approvato: u.getString("stato") === "approvato" };
   }) });
-}, $apis.requireAuth("users"), soloStaff);
+}, $apis.requireAuth("users"), soloSegreteria);
 
 routerAdd("POST", "/api/nido/staff/aggiungi", (e) => {
   const L = require(`${__hooks}/nido_lib.js`);
@@ -322,7 +425,7 @@ routerAdd("POST", "/api/nido/staff/aggiungi", (e) => {
     esito = L.prenotaUno(tx, cfg, ora, u, f, data, { staff: true });
   });
   return e.json(200, { ok: esito.esito === "prenotata", esito: esito.esito });
-}, $apis.requireAuth("users"), soloStaff);
+}, $apis.requireAuth("users"), soloSegreteria);
 
 routerAdd("POST", "/api/nido/staff/rimuovi", (e) => {
   const L = require(`${__hooks}/nido_lib.js`);
@@ -337,7 +440,7 @@ routerAdd("POST", "/api/nido/staff/rimuovi", (e) => {
   });
   L.inviaAssegnati(assegnati);
   return e.json(200, { ok: true, assegnati: assegnati.length });
-}, $apis.requireAuth("users"), soloStaff);
+}, $apis.requireAuth("users"), soloSegreteria);
 
 routerAdd("POST", "/api/nido/staff/giornata", (e) => {
   const L = require(`${__hooks}/nido_lib.js`);
@@ -363,7 +466,7 @@ routerAdd("POST", "/api/nido/staff/giornata", (e) => {
   const n = L.promuoviDate([data]);
   const conPrenotazioni = $app.countRecords("prenotazioni", $dbx.exp("data = {:d} AND stato != 'annullata'", { d: data }));
   return e.json(200, { ok: true, assegnati: n, orarioModificato: L.orarioGiorno(data, g).modificato, conPrenotazioni });
-}, $apis.requireAuth("users"), soloStaff);
+}, $apis.requireAuth("users"), soloSegreteria);
 
 // Chiusure programmate: elenco di tutte le giornate chiuse da oggi in poi (anche oltre i giorni prenotabili)
 routerAdd("GET", "/api/nido/staff/chiusure", (e) => {
@@ -374,7 +477,7 @@ routerAdd("GET", "/api/nido/staff/chiusure", (e) => {
     const d = g.getString("data");
     return { data: d, nota: g.getString("nota"), prenotazioni: $app.countRecords("prenotazioni", $dbx.exp("data = {:d} AND stato != 'annullata'", { d: d })) };
   }) });
-}, $apis.requireAuth("users"), soloStaff);
+}, $apis.requireAuth("users"), soloSegreteria);
 
 // Chiude un periodo (da/a inclusi, domeniche escluse), anche molto in anticipo. Le prenotazioni già fatte non vengono toccate.
 routerAdd("POST", "/api/nido/staff/chiusure", (e) => {
@@ -399,7 +502,7 @@ routerAdd("POST", "/api/nido/staff/chiusure", (e) => {
     if ($app.countRecords("prenotazioni", $dbx.exp("data = {:d} AND stato != 'annullata'", { d: d })) > 0) conPrenotazioni++;
   }
   return e.json(200, { ok: true, chiuse, conPrenotazioni });
-}, $apis.requireAuth("users"), soloStaff);
+}, $apis.requireAuth("users"), soloSegreteria);
 
 // Riapre una giornata chiusa (resta l'eventuale numero di posti personalizzato; la nota viene tolta)
 routerAdd("POST", "/api/nido/staff/chiusure/riapri", (e) => {
@@ -414,13 +517,30 @@ routerAdd("POST", "/api/nido/staff/chiusure/riapri", (e) => {
   $app.save(g);
   const n = L.promuoviDate([data]);
   return e.json(200, { ok: true, assegnati: n });
-}, $apis.requireAuth("users"), soloStaff);
+}, $apis.requireAuth("users"), soloSegreteria);
 
 routerAdd("GET", "/api/nido/staff/famiglie", (e) => {
   const L = require(`${__hooks}/nido_lib.js`);
   const ora = L.adesso();
-  const us = $app.findRecordsByFilter("users", "staff = false", "-created", 2000, 0);
+  const us = $app.findRecordsByFilter("users", "ruolo = 'famiglia' || ruolo = ''", "-created", 2000, 0);
+  // possibili doppioni: stesso nome, cognome e data di nascita in due account diversi
+  const nomeFam = {};
+  for (const u of us) nomeFam[u.id] = u.getString("nome") + " " + u.getString("cognome");
+  const perChiave = {};
+  for (const f of $app.findRecordsByFilter("figli", "attivo = true", "", 20000, 0)) {
+    const k = f.getString("nascita") + "|" + L.chiaveNome(f);
+    (perChiave[k] = perChiave[k] || []).push(f);
+  }
+  const doppioni = (u) => {
+    const out = [];
+    for (const f of $app.findRecordsByFilter("figli", "famiglia = {:f} && attivo = true", "created", 20, 0, { f: u.id })) {
+      const altri = (perChiave[f.getString("nascita") + "|" + L.chiaveNome(f)] || []).filter((x) => x.getString("famiglia") !== u.id);
+      for (const a of altri) out.push({ figlio: L.nomeFiglio(f), altra: nomeFam[a.getString("famiglia")] || "un altro account" });
+    }
+    return out;
+  };
   return e.json(200, { famiglie: us.map((u) => ({
+    doppioni: doppioni(u),
     id: u.id, nome: u.getString("nome") + " " + u.getString("cognome"), email: u.email(), telefono: u.getString("telefono"), stato: u.getString("stato"),
     creato: u.getString("created").slice(0, 10),
     figli: $app.findRecordsByFilter("figli", "famiglia = {:f} && attivo = true", "created", 20, 0, { f: u.id }).map((f) => ({ id: f.id, nome: L.nomeFiglio(f), eta: L.eta(f.getString("nascita"), ora.oggi) })),
@@ -433,7 +553,7 @@ routerAdd("POST", "/api/nido/staff/famiglia", (e) => {
   const stato = String(b.stato || "");
   if (["approvato", "rifiutato", "in_attesa"].indexOf(stato) < 0) return e.json(400, { ok: false, errore: "Stato non valido." });
   const u = $app.findRecordById("users", L.clean(b.id, 40));
-  if (u.getBool("staff")) return e.json(400, { ok: false, errore: "Operazione non consentita." });
+  if (L.ruoloDi(u) !== "famiglia") return e.json(400, { ok: false, errore: "Operazione non consentita." });
   const prima = u.getString("stato");
   u.set("stato", stato);
   $app.save(u);
@@ -448,16 +568,16 @@ routerAdd("POST", "/api/nido/staff/famiglia", (e) => {
 routerAdd("POST", "/api/nido/staff/famiglia/elimina", (e) => {
   const L = require(`${__hooks}/nido_lib.js`);
   const u = $app.findRecordById("users", L.clean((e.requestInfo().body || {}).id, 40));
-  if (u.getBool("staff")) return e.json(400, { ok: false, errore: "Operazione non consentita." });
+  if (L.ruoloDi(u) !== "famiglia") return e.json(400, { ok: false, errore: "Operazione non consentita." });
   $app.delete(u);
   return e.json(200, { ok: true });
-}, $apis.requireAuth("users"), soloStaff);
+}, $apis.requireAuth("users"), soloSegreteria);
 
 routerAdd("GET", "/api/nido/staff/impostazioni", (e) => {
   const L = require(`${__hooks}/nido_lib.js`);
   const c = L.impostazioni($app);
   return e.json(200, { ...L.cfgPubblica(c), approvazione: c.approvazione });
-}, $apis.requireAuth("users"), soloStaff);
+}, $apis.requireAuth("users"), soloSegreteria);
 
 routerAdd("POST", "/api/nido/staff/impostazioni", (e) => {
   const L = require(`${__hooks}/nido_lib.js`);
@@ -475,7 +595,7 @@ routerAdd("POST", "/api/nido/staff/impostazioni", (e) => {
   r.set("ore_annullo", num("oreAnnullo", 0, 240));
   $app.save(r);
   return e.json(200, { ok: true });
-}, $apis.requireAuth("users"), soloStaff);
+}, $apis.requireAuth("users"), soloSegreteria);
 
 // ======================= LAVORI PERIODICI =======================
 // Ogni 30 minuti: assegna i posti liberi a chi è in lista d'attesa (utile quando, entrando nella fase 2, i limiti si sbloccano).

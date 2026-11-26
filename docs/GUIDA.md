@@ -73,7 +73,7 @@ Il nome completo, per esempio `nidoquartu.duckdns.org`, è l'indirizzo del serve
    - **email** e **password** (scegli una password lunga) e **passwordConfirm**;
    - **nome** e **cognome** della persona;
    - **stato** = `approvato`;
-   - **staff** = attivo (spunta).
+   - **ruolo** = `segreteria` (può fare tutto) oppure `educatrice` (vede prenotazioni e telefoni, segna le presenze, approva gli account, scarica il CSV; non può aggiungere/togliere prenotazioni, eliminare account, chiudere o modificare giornate e regole). Per le famiglie il ruolo è `famiglia`.
    Premi **Create**.
 3. Ripeti per ogni persona della Segreteria. Con queste credenziali si entra poi dal sito: si arriva direttamente alla Segreteria.
 
