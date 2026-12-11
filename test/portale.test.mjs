@@ -337,6 +337,84 @@ console.log("Ruolo educatrice, esportazione, storico");
   r = await api("GET", "/api/nido/storico", null, STAFF); assert.equal(r.s, 200); assert.deepEqual(r.j.righe, []); ok("storico delle giornate passate per le famiglie (solo le proprie)");
 }
 
+console.log("Nido By Night e attività per i genitori");
+{
+  const EDU2 = await login("edu@test.it", PASS);
+  const TB = await login("b@test.it", "Nuova-password-456"); // la password di b è stata cambiata più sopra
+  const TA = await login("a@test.it", PASS), TC = await login("c@test.it", PASS);
+  const cr = (tok, b) => api("POST", "/api/nido/staff/attivita", b, tok);
+  // creazione: solo Segreteria
+  let r = await cr(TC, { tipo: "night", data: "2026-12-04", posti: 2 }); assert.equal(r.s, 403);
+  r = await cr(EDU2, { tipo: "night", data: "2026-12-04", posti: 2 }); assert.equal(r.s, 403); ok("serate e attività: le crea solo la Segreteria");
+  r = await cr(STAFF, { tipo: "night", data: "2026-11-01" }); assert.equal(r.s, 400); // già passata
+  r = await cr(STAFF, { tipo: "genitori", data: "2026-12-10", inizio: "18:00", fine: "19:30" }); assert.equal(r.s, 400); assert.match(r.j.errore, /titolo/);
+  r = await cr(STAFF, { tipo: "night", data: "2026-12-04", inizio: "22:00", fine: "19:00" }); assert.equal(r.s, 400);
+  r = await cr(STAFF, { tipo: "night", data: "2026-12-04", posti: 2 }); assert.equal(r.s, 200); const N1 = r.j.id;
+  r = await cr(STAFF, { tipo: "night", data: "2026-11-17", posti: 0, oreAnnullo: 0, etaRegola: "libera" }); assert.equal(r.s, 200); const N2 = r.j.id;
+  r = await cr(STAFF, { tipo: "genitori", titolo: "Serata sul sonno", data: "2026-12-10", inizio: "18:00", fine: "19:30", posti: 1 }); assert.equal(r.s, 200); const G1 = r.j.id;
+  ok("la Segreteria crea serate (orario 19–22 di default) e attività, con controlli sui dati");
+
+  // elenco per le famiglie
+  r = await api("GET", "/api/nido/attivita?tipo=night", null, TB); assert.equal(r.s, 200);
+  assert.equal(r.j.attivita.length, 2); assert.equal(r.j.attivita[0].data, "2026-11-17"); assert.equal(r.j.attivita[1].inizio, "19:00"); assert.equal(r.j.attivita[1].fine, "22:00");
+  r = await api("GET", "/api/nido/attivita?tipo=xx", null, TB); assert.equal(r.s, 400); ok("le famiglie vedono solo le date future del tipo richiesto");
+
+  // iscrizioni Nido By Night: età, posti, lista d'attesa, doppioni
+  const fa = me.a.figli, fb = me.b.figli, fc = (await api("GET", "/api/nido/me", null, TC)).j.figli;
+  const piccolo = fc.find((x) => x.nome === "Pulcino"), grande = fc.find((x) => x.nome === "Grandino");
+  const isc = (tok, att, figli) => api("POST", "/api/nido/attivita/iscrivi", { attivita: att, figli }, tok);
+  r = await isc(TB, N1, [fb[0].id]); assert.equal(r.j.esiti[0].esito, "prenotata");
+  r = await isc(TB, N1, [fb[0].id]); assert.equal(r.j.esiti[0].esito, "gia");
+  r = await isc(TB, N1, [fa[0].id]); assert.equal(r.j.esiti[0].esito, "fuori"); // figlio di un'altra famiglia
+  r = await isc(TA, N1, [fa[0].id]); assert.equal(r.j.esiti[0].esito, "prenotata");
+  r = await isc(TC, N1, [grande.id, piccolo.id]);
+  assert.equal(r.j.esiti.find((x) => x.figlio === grande.id).esito, "grande");
+  assert.equal(r.j.esiti.find((x) => x.figlio === piccolo.id).esito, "attesa"); ok("Nido By Night: regola dell'età, posti, doppioni e lista d'attesa");
+  r = await isc(TC, N2, [grande.id]); assert.equal(r.j.esiti[0].esito, "prenotata"); ok("senza controllo sull'età (opzione 'libera') il/la grande può iscriversi");
+
+  // annullamento: lista d'attesa scorre e arriva l'email
+  r = await api("GET", "/api/nido/attivita?tipo=night", null, TB); const mia = r.j.attivita.find((x) => x.id === N1).mie[0];
+  const n1 = posta.length;
+  r = await api("POST", "/api/nido/attivita/annulla", { id: mia.id }, TC); assert.equal(r.s, 404); // non è sua
+  r = await api("POST", "/api/nido/attivita/annulla", { id: mia.id }, TB); assert.equal(r.s, 200);
+  const mp = await attendiPosta(n1); assert.ok(mp); assert.equal(mp.to, "c@test.it"); assert.match(decodifica(mp.testo), /Si è liberato un posto/); assert.match(decodifica(mp.testo), /non rispondere a questa email/);
+  r = await api("GET", "/api/nido/attivita?tipo=night", null, TC); assert.equal(r.j.attivita.find((x) => x.id === N1).mie[0].stato, "prenotata"); ok("annullando, il primo in lista d'attesa entra e riceve l'email");
+  r = await api("GET", "/api/nido/mie-iscrizioni", null, TC); assert.ok(r.j.iscrizioni.some((x) => x.tipo === "night" && x.stato === "prenotata")); ok("home: elenco delle proprie iscrizioni");
+
+  // termine per annullare: serata di domani sera con 48 ore
+  r = await cr(STAFF, { tipo: "night", data: "2026-11-17", posti: 5, oreAnnullo: 48 }); const N3 = r.j.id;
+  r = await isc(TB, N3, [fb[0].id]); assert.equal(r.j.esiti[0].esito, "prenotata");
+  r = await api("GET", "/api/nido/attivita?tipo=night", null, TB); const m3 = r.j.attivita.find((x) => x.id === N3).mie[0];
+  r = await api("POST", "/api/nido/attivita/annulla", { id: m3.id }, TB); assert.equal(r.s, 409); assert.match(r.j.errore, /meno di 48 ore/); ok("oltre il termine l'iscrizione non si annulla più");
+
+  // attività per i genitori: un'iscrizione per account, posti e attesa
+  r = await api("POST", "/api/nido/attivita/iscrivi", { attivita: G1 }, TA); assert.equal(r.j.esiti[0].esito, "prenotata");
+  r = await api("POST", "/api/nido/attivita/iscrivi", { attivita: G1 }, TA); assert.equal(r.j.esiti[0].esito, "gia");
+  r = await api("POST", "/api/nido/attivita/iscrivi", { attivita: G1 }, TB); assert.equal(r.j.esiti[0].esito, "attesa");
+  r = await api("GET", "/api/nido/attivita?tipo=genitori", null, TA); const ma = r.j.attivita[0].mie[0];
+  r = await api("POST", "/api/nido/attivita/annulla", { id: ma.id }, TA); assert.equal(r.s, 200);
+  r = await api("GET", "/api/nido/attivita?tipo=genitori", null, TB); assert.equal(r.j.attivita[0].mie[0].stato, "prenotata"); ok("attività per i genitori: iscrizione, posti, lista d'attesa");
+
+  // iscritti visibili a Segreteria/educatrice, non alle famiglie
+  r = await api("GET", "/api/nido/staff/attivita/iscritti?id=" + N1, null, EDU2); assert.equal(r.s, 200); assert.ok(r.j.iscritti.length >= 2 && r.j.iscritti[0].telefono);
+  r = await api("GET", "/api/nido/staff/attivita/iscritti?id=" + N1, null, TA); assert.equal(r.s, 403);
+  r = await api("GET", "/api/nido/staff/attivita?tipo=night", null, EDU2); assert.equal(r.s, 200); ok("elenco iscritti/e: staff sì, famiglie no");
+
+  // cambio di data/orario -> la Segreteria decide se avvisare
+  r = await cr(STAFF, { id: N1, tipo: "night", data: "2026-12-11", posti: 2, inizio: "19:00", fine: "22:00" }); assert.equal(r.s, 200); assert.equal(r.j.cambiata, true); assert.equal(r.j.destinatari, 2);
+  r = await cr(STAFF, { id: N1, tipo: "night", data: "2026-12-11", posti: 2, inizio: "19:00", fine: "22:00" }); assert.equal(r.j.cambiata, false);
+  const n2 = posta.length;
+  r = await api("POST", "/api/nido/staff/attivita/avvisa", { id: N1, oggetto: "Cambio data", messaggio: "Testo scritto dalla segreteria." }, EDU2); assert.equal(r.s, 403);
+  r = await api("POST", "/api/nido/staff/attivita/avvisa", { id: N1, oggetto: "Cambio data", messaggio: "Testo scritto dalla segreteria." }, STAFF); assert.equal(r.s, 200); assert.equal(r.j.inviate, 2);
+  await attendiPosta(n2 + 1); await new Promise((x) => setTimeout(x, 500));
+  const arr = posta.slice(n2); assert.equal(arr.length, 2); assert.ok(arr.every((m) => decodifica(m.testo).includes("Testo scritto dalla segreteria."))); assert.deepEqual(arr.map((m) => m.to).sort(), ["a@test.it", "c@test.it"]); ok("avviso alle famiglie iscritte: un'email a testa con il testo scritto dalla Segreteria");
+
+  // annullamento serata
+  r = await api("POST", "/api/nido/staff/attivita/annulla", { id: N1 }, STAFF); assert.equal(r.s, 200); assert.equal(r.j.destinatari, 2);
+  r = await api("GET", "/api/nido/attivita?tipo=night", null, TA); assert.ok(!r.j.attivita.some((x) => x.id === N1));
+  r = await isc(TA, N1, [fa[0].id]); assert.equal(r.j.esiti[0].esito, "chiusa"); ok("serata annullata: sparisce per le famiglie e non accetta iscrizioni");
+}
+
 console.log("Limite alle richieste ripetute");
 r = await api("PATCH", "/api/settings", { rateLimits: { enabled: true } }, SU); assert.equal(r.s, 200);
 let bloccato = false;

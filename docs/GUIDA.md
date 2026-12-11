@@ -154,3 +154,20 @@ Da concordare con chi segue la privacy (cooperativa e Comune):
 | Una famiglia non riesce a registrarsi: «Esiste già un account» | Ha già un account: usare «Ho dimenticato la password». |
 | «Troppi tentativi ravvicinati» | È una protezione: attendere qualche minuto. |
 | Ho cambiato il nome DuckDNS o l'IP | Aggiorna l'IP su duckdns.org e rifai il passo 4 punto 2 solo se hai cambiato server; altrimenti cambia `VITE_PB_URL` su Netlify e rifai il deploy. |
+
+---
+
+## Nido By Night e Attività per i genitori
+
+Dopo l'accesso le famiglie vedono una **home** con tre scelte: Spazio Gioco, Nido By Night, Attività per i genitori, più l'elenco delle proprie iscrizioni.
+
+**Segreteria → scheda «Attività»** (le educatrici vedono solo gli elenchi):
+- *Aggiungi una serata* (Nido By Night): data, orario (di solito 19:00–22:00), posti, termine per annullare, regola sull'età.
+- *Aggiungi un'attività* (per i genitori): titolo, descrizione, data, orario, posti, luogo.
+- *Elenco iscritti/e*: nomi, telefoni ed email.
+- *Cambia data o orario* / *Annulla*: se ci sono famiglie iscritte il portale propone di avvisarle. Il testo dell'email è già compilato ma si può sempre modificare; poi si sceglie «con email» o «senza email».
+- Se una persona annulla, il primo in lista d'attesa entra e riceve l'email.
+
+**Testi modificabili**: il file `web/src/testi.ts` contiene la descrizione del Nido By Night (vuota finché non viene scritta) e i messaggi «nessuna data prenotabile».
+
+**Email**: funzionano solo se in PocketBase → Impostazioni → Mail è attivo l'invio (SMTP). Altrimenti il portale lo segnala e non invia nulla.

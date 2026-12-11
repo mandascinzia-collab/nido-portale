@@ -14,6 +14,7 @@ export default function Regole({ me, esci }: { me: Me; esci: () => void }) {
     <>
       <Intestazione>
         <span className="piccolo">{me.utente.nome} {me.utente.cognome}</span>
+        <a className="linkbtn" href="#/home">Home</a>
         <button className="linkbtn" type="button" onClick={esci}>Esci</button>
       </Intestazione>
       <main className="wrap">

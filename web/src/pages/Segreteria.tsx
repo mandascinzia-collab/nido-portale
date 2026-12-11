@@ -3,13 +3,14 @@ import { api, scaricaFile } from "../api";
 import type { CfgServer, Me } from "../types";
 import { fmtGiorno, fmtLunga, fmtMaiusc } from "../date";
 import { IcoCestino, IcoPiu, Loghi, Modale } from "../ui";
+import SegAttivita from "./SegAttivita";
 
 interface GiornoS { data: string; tipo: string; nome: string; inizio: string; fine: string; orarioModificato?: boolean; fase: string; posti: number; occupati: number; attesa: number; chiusa: boolean; nota: string }
 interface Riepilogo { oggi: string; da: string; config: CfgServer; giorni: GiornoS[]; kpi: { figliDiversiMese: number; famiglie: number; occupazione7: number; attesaTotale: number; attesaGiorni: number; daApprovare: number } }
 interface Riga { id: string; stato: string; presenza: string; daStaff: boolean; figlio: string; eta: string; genitore: string; telefono: string; email: string; mese: number }
 interface Dettaglio { data: string; nome: string; inizio: string; fine: string; orarioModificato?: boolean; orarioStandard?: { inizio: string; fine: string }; fase: string; oggi: string; posti: number; chiusa: boolean; nota: string; iscritti: Riga[]; attesa: Riga[] }
 interface Famiglia { doppioni?: { figlio: string; altra: string }[]; id: string; nome: string; email: string; telefono: string; stato: string; creato: string; figli: { id: string; nome: string; eta: string }[] }
-type Scheda = "giornate" | "famiglie" | "dati" | "impostazioni";
+type Scheda = "giornate" | "famiglie" | "attività" | "dati" | "impostazioni";
 
 const spostaGiorni = (s: string, n: number) => { const d = new Date(Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10) + n)); return d.toISOString().slice(0, 10); };
 const meseTxt = (n: number) => (n === 0 ? "Nessuna giornata nel mese" : n + (n === 1 ? " giornata nel mese" : " giornate nel mese"));
@@ -25,7 +26,7 @@ export default function Segreteria({ me, esci }: { me: Me; esci: () => void }) {
     try { setRiep(await api.get<Riepilogo>("/api/nido/staff/riepilogo" + (da ? "?da=" + da : ""))); setErrore(""); } catch (x: any) { setErrore(x.message); }
   }, [da]);
   useEffect(() => { carica(); }, [carica]);
-  const schede: Scheda[] = seg ? ["giornate", "famiglie", "dati", "impostazioni"] : ["giornate", "famiglie", "dati"];
+  const schede: Scheda[] = seg ? ["giornate", "famiglie", "attività", "dati", "impostazioni"] : ["giornate", "famiglie", "attività", "dati"];
 
   return (
     <>
@@ -45,7 +46,7 @@ export default function Segreteria({ me, esci }: { me: Me; esci: () => void }) {
       <main className="wrap wide" style={{ paddingTop: 24 }}>
         {errore ? <div className="errore" role="alert" style={{ marginBottom: 14 }}>{errore}</div> : null}
         {!riep ? <p>Un momento…</p> : scheda === "giornate" ? <Giornate riep={riep} ricarica={carica} vaiFamiglie={() => setScheda("famiglie")} seg={seg} da={da} setDa={setDa} /> :
-          scheda === "famiglie" ? <Famiglie ricarica={carica} seg={seg} /> : scheda === "dati" ? <Dati oggi={riep.oggi} /> : <Impostazioni ricarica={carica} />}
+          scheda === "famiglie" ? <Famiglie ricarica={carica} seg={seg} /> : scheda === "attività" ? <SegAttivita seg={seg} /> : scheda === "dati" ? <Dati oggi={riep.oggi} /> : <Impostazioni ricarica={carica} />}
         <Loghi />
       </main>
     </>

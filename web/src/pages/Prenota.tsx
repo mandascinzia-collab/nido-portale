@@ -178,6 +178,7 @@ export default function Prenota({ me, esci }: { me: Me; esci: () => void }) {
       <Intestazione>
         <a href="#/regole">Come funziona</a>
         <button className="linkbtn" type="button" onClick={() => document.getElementById("gestisci")?.scrollIntoView({ behavior: "smooth" })}>Gestisci o annulla una prenotazione</button>
+        <a className="linkbtn" href="#/home">Home</a>
         <button className="linkbtn" type="button" onClick={esci}>Esci</button>
       </Intestazione>
       <main className="wrap" style={{ maxWidth: 1180 }}>

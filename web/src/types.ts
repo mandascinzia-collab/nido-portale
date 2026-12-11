@@ -11,3 +11,10 @@ export interface Giorno {
 }
 export interface Calendario { oggi: string; ultimoPrenotabile: string; config: CfgServer; approvato: boolean; giorni: Giorno[]; impegni: Record<string, string[]> }
 export interface Esito { data: string; figlio: string; esito: string; motivo: string | null; dal?: string | null }
+
+export interface AttivitaPub {
+  id: string; tipo: "night" | "genitori"; titolo: string; descrizione: string; data: string; inizio: string; fine: string; luogo: string;
+  posti: number; oreAnnullo: number; etaRegola: "spazio_gioco" | "libera"; occupati: number; attesa: number; piena: boolean; iniziata: boolean; passata: boolean;
+  mie?: { id: string; figlio: string; stato: "prenotata" | "attesa" }[];
+}
+export interface MiaIscrizione { id: string; tipo: "night" | "genitori" | "gioco"; titolo: string; data: string; inizio: string; fine: string; luogo: string; chi: string; stato: string }

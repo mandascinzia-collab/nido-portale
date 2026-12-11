@@ -4,6 +4,8 @@ import type { Me } from "./types";
 import Accesso from "./pages/Accesso";
 import Registrati from "./pages/Registrati";
 import Regole from "./pages/Regole";
+import Home from "./pages/Home";
+import Attivita from "./pages/Attivita";
 import Prenota from "./pages/Prenota";
 import Informativa from "./pages/Informativa";
 import Segreteria from "./pages/Segreteria";
@@ -30,7 +32,7 @@ export default function App() {
     api.get<Me>("/api/nido/me").then(setMe).catch(() => azzeraSessione()).finally(() => setPronto(true));
   }, []);
 
-  const dopoAccesso = useCallback((m: Me) => { setMe(m); vai(m.utente.staff ? "segreteria" : "regole"); }, []);
+  const dopoAccesso = useCallback((m: Me) => { setMe(m); vai(m.utente.staff ? "segreteria" : "home"); }, []);
   const esci = useCallback(() => { azzeraSessione(); try { sessionStorage.clear(); } catch { /* ok */ } setMe(null); vai(""); }, []);
 
   const parti = rotta.split("/");
@@ -40,10 +42,10 @@ export default function App() {
   useEffect(() => {
     if (!pronto) return;
     if (me) {
-      if (pagina === "" || pagina === "registrati") vai(me.utente.staff ? "segreteria" : "regole");
-      else if (me.utente.staff && (pagina === "regole" || pagina === "prenota")) vai("segreteria");
-      else if (!me.utente.staff && pagina === "segreteria") vai("regole");
-    } else if (["regole", "prenota", "segreteria"].includes(pagina)) vai("");
+      if (pagina === "" || pagina === "registrati") vai(me.utente.staff ? "segreteria" : "home");
+      else if (me.utente.staff && ["regole", "prenota", "home", "night", "genitori"].includes(pagina)) vai("segreteria");
+      else if (!me.utente.staff && pagina === "segreteria") vai("home");
+    } else if (["regole", "prenota", "segreteria", "home", "night", "genitori"].includes(pagina)) vai("");
   }, [pronto, me, pagina]);
 
   if (!pronto) return <main className="wrap"><p>Un momento…</p></main>;
@@ -54,7 +56,9 @@ export default function App() {
   if (me) {
     if (me.utente.staff) return <Segreteria me={me} esci={esci} />;
     if (pagina === "prenota") return <Prenota me={me} esci={esci} />;
-    return <Regole me={me} esci={esci} />;
+    if (pagina === "night" || pagina === "genitori") return <Attivita tipo={pagina} me={me} esci={esci} />;
+    if (pagina === "regole") return <Regole me={me} esci={esci} />;
+    return <Home me={me} esci={esci} />;
   }
   if (pagina === "registrati") return <Registrati dopoAccesso={dopoAccesso} />;
   return <Accesso dopoAccesso={dopoAccesso} />;
